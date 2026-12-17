@@ -1,0 +1,33 @@
+name: Build Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build FovMenu
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          $files = 'dist/FovMenu.asi', 'dist/FovMenu.ini', 'dist/FovMenu.LICENSE.txt'
+          Compress-Archive -LiteralPath $files -DestinationPath FovMenu.zip -Force
+
+      - name: Attach ZIP to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$env:RELEASE_TAG" FovMenu.zip --repo "$env:GITHUB_REPOSITORY" --clobber
