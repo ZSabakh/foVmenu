@@ -1,14 +1,13 @@
 #pragma once
+#include "View.h"
 #include <array>
 #include <cstdint>
 #include <span>
+#include <cstdio>
 
-enum class View { Foot, Vehicle };
-
-class Camera {
+class CameraPatch {
 public:
-    // Called on the game's script thread, after the Enhanced executable has loaded.
-    const char* install(View view, std::span<const std::uint8_t> code);
+    const char* install(const std::uint8_t* instruction, int reg, bool beforeStore);
     bool available() const { return site != nullptr; }
     void setOffset(int degrees);
     void restore();
@@ -21,3 +20,15 @@ private:
 };
 
 std::span<const std::uint8_t> gameCode();
+
+class Cameras {
+public:
+    void install(std::span<const std::uint8_t> code, FILE* log);
+    bool available(View view) const;
+    void setOffset(View view, int degrees);
+    void restore();
+
+private:
+    std::array<CameraPatch, ViewCount> primary;
+    CameraPatch sight;
+};

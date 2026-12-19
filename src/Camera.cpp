@@ -8,8 +8,8 @@
 namespace {
 using Byte = std::uint8_t;
 
-// Enhanced camera signatures adapted from paulopatine/GTAV.FirstPersonExtended
-// (MIT, see vendor/FirstPersonExtended/LICENSE). Both locations are camera-specific.
+// First-person camera signatures adapted from paulopatine/GTAV.FirstPersonExtended
+// (MIT, see vendor/FirstPersonExtended/LICENSE).
 constexpr auto footPattern =
     "F3 0F 2A 05 ?? ?? ?? ?? F3 0F 5E 05 ?? ?? ?? ?? F3 44 0F 10 05 ?? ?? ?? ?? 41 0F 28 C8 "
     "F3 0F 5D C8 F3 0F C2 C6 01 0F 55 C1 48 8B 86 ?? ?? ?? ?? F3 0F 10 48 ?? "
@@ -19,6 +19,16 @@ constexpr auto vehiclePattern =
     "0F 2E 35 ?? ?? ?? ?? 0F 82 ?? ?? ?? ?? F3 0F 10 05 ?? ?? ?? ?? 0F 2E C6 0F 28 C6 "
     "0F 82 ?? ?? ?? ?? F3 0F 11 86 ?? ?? ?? ??";
 
+constexpr auto hipPattern =
+    "F3 0F 2A 15 ?? ?? ?? ?? F3 0F 5E 15 ?? ?? ?? ?? F3 0F 10 1D ?? ?? ?? ?? F3 0F 5D DA "
+    "0F 57 E4 F3 0F C2 D4 01 0F 55 D3 F3 0F 5C C8 F3 0F 59 CA F3 0F 58 C8 0F 28 D1 "
+    "F3 0F 11 96 ?? ?? ?? ??";
+constexpr auto adsPattern =
+    "80 B8 ?? ?? ?? ?? 00 74 ?? F3 0F 10 80 ?? ?? ?? ?? F3 0F 10 8E ?? ?? ?? ?? F3 0F 5C C1 "
+    "F3 0F 59 80 ?? ?? ?? ?? F3 0F 58 C1 EB";
+constexpr auto sightPattern =
+    "F3 0F 10 86 ?? ?? ?? ?? 0F 2E 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 48 8B 8E ?? ?? ?? ?? "
+    "F3 0F 10 91";
 bool constantMatches(const Byte* instruction, int length, float expected) {
     const auto* value = Pattern::ResolveRip(instruction, length - 4, length);
     float actual{};
@@ -67,44 +77,91 @@ std::span<const Byte> gameCode() {
     return {};
 }
 
-const char* Camera::install(View view, std::span<const Byte> code) {
-    if (available()) return "active";
-    if (code.empty()) return "executable section unavailable";
-    const bool foot = view == View::Foot;
-    auto matches = Pattern::FindAll(code, foot ? footPattern : vehiclePattern);
-    if (matches.empty()) return "signature missing or already modified";
-    if (matches.size() != 1) return "ambiguous camera signature";
-    const auto* match = matches.front();
-    if (foot) {
-        if (!constantMatches(match + 8, 8, 10.0f)) return "unexpected slider divisor";
-    } else {
-        if (!constantMatches(match + 28, 7, 1.0f) || !constantMatches(match + 41, 8, 130.0f))
-            return "unexpected vehicle limits";
-    }
+namespace {
+// The sight branch must write xmm0 to the same camera field as hip aim.
+const Byte* sightStore(std::span<const Byte> code, const Byte* hipStore) {
+    if (!hipStore) return nullptr;
+    auto match = Pattern::FindUnique(code, sightPattern);
+    if (!match || !constantMatches(*match + 8, 7, 1.0f)) return nullptr;
+    std::int32_t displacement{};
+    std::memcpy(&displacement, *match + 17, sizeof displacement);
+    const auto index = (*match - code.data()) + 21 + displacement;
+    if (index < 0 || static_cast<size_t>(index) > code.size() - 8) return nullptr;
+    const auto* store = code.data() + index;
+    if (std::memcmp(store, "\xf3\x0f\x11\x86", 4) || std::memcmp(store + 4, hipStore + 4, 4))
+        return nullptr;
+    return store;
+}
+} // namespace
 
-    // On foot, replay the last two arithmetic instructions of the stock slider
-    // interpolation. In a vehicle, replay the base FOV load before the stock clamp.
-    auto* target = const_cast<Byte*>(match + (foot ? 65 : 20));
-    std::memcpy(original.data(), target, original.size());
+void Cameras::install(std::span<const Byte> code, FILE* log) {
+    // Resolve all sites before changing code. Hip aim and walking read the same game slider.
+    auto foot = Pattern::FindUnique(code, footPattern);
+    auto vehicle = Pattern::FindUnique(code, vehiclePattern);
+    auto hip = Pattern::FindUnique(code, hipPattern);
+    auto ads = Pattern::FindUnique(code, adsPattern);
+    if (foot && !constantMatches(*foot + 8, 8, 10.0f)) foot.reset();
+    if (vehicle && (!constantMatches(*vehicle + 28, 7, 1.0f) ||
+                    !constantMatches(*vehicle + 41, 8, 130.0f))) vehicle.reset();
+    if (hip && (!constantMatches(*hip + 8, 8, 10.0f) ||
+                (foot && Pattern::ResolveRip(*hip, 4, 8) != Pattern::ResolveRip(*foot, 4, 8))))
+        hip.reset();
+    const auto* hipStore = hip ? *hip + 54 : nullptr;
+    const auto* sightTarget = sightStore(code, hipStore);
+
+    auto apply = [log](CameraPatch& patch, const char* name, const Byte* site, int reg, bool beforeStore = false) {
+        const char* status = patch.install(site, reg, beforeStore);
+        if (log) std::fprintf(log, "%s: %s\n", name, status);
+    };
+    apply(primary[Foot], "On foot", foot ? *foot + 65 : nullptr, 2);
+    apply(primary[Vehicle], "Vehicle", vehicle ? *vehicle + 20 : nullptr, 6);
+    apply(primary[Hipfire], "Hipfire", hipStore, 2, true);
+    // Adjust the ADS target before the game's interpolation, or the final sight store.
+    apply(primary[ADS], "ADS", ads ? *ads + 9 : nullptr, 0);
+    apply(sight, "ADS through sight", sightTarget, 0, true);
+}
+
+bool Cameras::available(View view) const {
+    return primary[view].available() || (view == ADS && sight.available());
+}
+
+void Cameras::setOffset(View view, int degrees) {
+    primary[view].setOffset(degrees);
+    if (view == ADS) sight.setOffset(degrees);
+}
+
+void Cameras::restore() {
+    for (auto& patch : primary) patch.restore();
+    sight.restore();
+}
+
+const char* CameraPatch::install(const Byte* instruction, int reg, bool beforeStore) {
+    if (available()) return "active";
+    if (!instruction) return "signature missing, ambiguous or invalid";
+    auto* target = const_cast<Byte*>(instruction);
+    const auto length = original.size();
+    std::memcpy(original.data(), target, length);
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     Byte* data = allocateNear(target, info.dwPageSize, info.dwAllocationGranularity);
     if (!data) return "nearby allocation failed";
     auto* degrees = new (data) float(0.0f);
     auto* stub = data + info.dwPageSize;
-    std::memcpy(stub, original.data(), original.size());
-    // addss xmm2 (foot) or xmm6 (vehicle), [rip + degrees]
-    const Byte add[] = {0xf3, 0x0f, 0x58, static_cast<Byte>(foot ? 0x15 : 0x35)};
-    std::memcpy(stub + 8, add, sizeof add);
-    relative32(stub + 12, stub + 16, degrees);
-    stub[16] = 0xe9;
-    relative32(stub + 17, stub + 21, target + original.size());
+    // Adjust target loads after replay, and final stores before replay.
+    std::memcpy(stub + (beforeStore ? 8 : 0), original.data(), length);
+    auto* add = stub + (beforeStore ? 0 : length);
+    add[0] = 0xf3; add[1] = 0x0f; add[2] = 0x58;
+    add[3] = static_cast<Byte>(0x05 | (reg << 3)); // addss xmmN,[rip+degrees]
+    relative32(add + 4, add + 8, degrees);
+    auto* jump = stub + length + 8;
+    jump[0] = 0xe9;
+    relative32(jump + 1, jump + 5, target + length);
     redirect = {0xe9, 0, 0, 0, 0, 0x90, 0x90, 0x90};
     relative32(redirect.data() + 1, target + 5, stub);
 
     DWORD previous{};
     if (!VirtualProtect(stub, info.dwPageSize, PAGE_EXECUTE_READ, &previous) ||
-        !FlushInstructionCache(GetCurrentProcess(), stub, 21) ||
+        !FlushInstructionCache(GetCurrentProcess(), stub, length + 13) ||
         !MemoryPatch::Replace(target, original, redirect)) {
         VirtualFree(data, 0, MEM_RELEASE);
         return "camera patch refused";
@@ -114,11 +171,11 @@ const char* Camera::install(View view, std::span<const Byte> code) {
     return "active";
 }
 
-void Camera::setOffset(int degrees) {
+void CameraPatch::setOffset(int degrees) {
     if (offset) std::atomic_ref<float>(*offset).store(static_cast<float>(degrees));
 }
 
-void Camera::restore() {
+void CameraPatch::restore() {
     if (!site) return;
     setOffset(0);
     MemoryPatch::Replace(site, redirect, original);

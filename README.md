@@ -1,8 +1,10 @@
 # FovMenu for GTA V Enhanced
 
-Press **F7** in Story Mode to adjust your first-person field of view while you play. Set separate values for walking and driving, preview changes instantly, and pick up where you left off next time.
+Press **F7** in Story Mode to adjust your first-person field of view while you play. Set separate values for walking, driving, hipfire and aiming down sights (ADS), preview changes instantly, and pick up where you left off next time.
 
 Each slider adds **−10° to +35°** to the game's vertical FOV. Set it to **0** to use the game's default for that camera.
+
+**Hipfire** adjusts first-person aiming without looking down the sights. **ADS** adjusts aiming down sights, including the separate sight camera. Both settings apply on foot and default to zero when missing from an existing INI.
 
 ## Installation
 
@@ -13,11 +15,13 @@ Each slider adds **−10° to +35°** to the game's vertical FOV. Set it to **0*
 ## Controls
 
 - **F7** opens or closes the menu.
-- **Up / Down** selects the on-foot or vehicle camera.
+- **Up / Down** cycles through available cameras.
 - **Left / Right** adjusts the selected FOV. Hold to keep adjusting.
 - **Delete** resets the selected camera to its default.
 
 Settings save automatically. To change the menu key, edit `ToggleMenu=F7` in `FovMenu.ini` and restart the game. Use F1–F24, A–Z, or 0–9.
+
+If a slider is unavailable or only one ADS mode changes, check the individual camera entries in FovMenu.log next to the ASI. A game update or another camera mod may prevent a match.
 
 ## Credits
 

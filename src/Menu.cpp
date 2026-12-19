@@ -64,19 +64,6 @@ struct Panel {
 };
 } // namespace
 
-void Menu::selectOther() {
-    if (available[1 - selected]) selected = 1 - selected;
-}
-
-bool Menu::change(int delta) {
-    if (!available[selected]) return false;
-    auto& current = degrees[selected];
-    const int next = std::clamp(current + delta, minimum, maximum);
-    if (next == current) return false;
-    current = next;
-    return true;
-}
-
 void Menu::draw(const char* closeLabel) const {
     const float ratio = invoke<float>(0xF1307EF624A80D87, 0);
     const float safe = invoke<float>(0xBAF107B6BB2C97F0);
@@ -84,38 +71,39 @@ void Menu::draw(const char* closeLabel) const {
     const float inset = safe >= 0.8f && safe <= 1 ? (1 - safe) / 2 : 0.04f;
     const Panel ui{width, inset + 24 / width, inset + 0.055f};
 
-    ui.rect(4, 6, 414, 343, {0, 0, 0, 70});
-    ui.rect(0, 0, 414, 343, ink);
+    constexpr int footer = 89 + 82 * ViewCount;
+    ui.rect(4, 6, 414, footer + 90, {0, 0, 0, 70});
+    ui.rect(0, 0, 414, footer + 90, ink);
     ui.rect(0, 0, 414, 4, mint);
     ui.text(22, 14, "FIRST PERSON", 0.29f, mint, false, 0);
     ui.text(22, 35, "Field of view", 0.61f, white);
     ui.rect(294, 26, 98, 35, {39, 55, 68});
     ui.text(382, 28, closeLabel, 0.32f, white, true);
-    ui.slider(89, "On foot", degrees[0], available[0], selected == 0 && available[0]);
-    ui.slider(171, "In vehicle", degrees[1], available[1], selected == 1 && available[1]);
+    for (int i = 0; i < ViewCount; ++i)
+        ui.slider(89.0f + 82 * i, views[i].label, degrees[i], available[i], selected == i && available[i]);
 
-    ui.rect(0, 252, 414, 1, {64, 81, 91});
+    ui.rect(0, footer - 1, 414, 1, {64, 81, 91});
     if (saveFailed) {
-        ui.text(22, 261, "Save failed. Check folder permissions.", 0.33f, warning);
+        ui.text(22, footer + 8, "Save failed. Check folder permissions.", 0.33f, warning);
     } else if (!available[selected]) {
-        ui.text(22, 261, "Check FovMenu.log for camera details.", 0.33f, warning);
+        ui.text(22, footer + 8, "Check FovMenu.log for camera details.", 0.33f, warning);
     } else {
         const int ped = invoke<int>(0xD80958FC74E988A6);
         const bool driving = invoke<int>(0x997ABD671D25CA0B, ped, 0) != 0;
         const int mode = driving ? invoke<int>(0xA4FF579AC0E3AAAE) : invoke<int>(0x8D4D46230B2C353A);
         if (mode != 4) {
-            ui.text(22, 261, "Switch to first person to preview", 0.34f, subtle);
+            ui.text(22, footer + 8, "Switch to first person to preview", 0.34f, subtle);
         } else {
             const float fov = invoke<float>(0x65019750A0324133);
             char live[48]{};
             std::snprintf(live, sizeof live, "%.1f deg", fov);
-            ui.text(22, 261, driving ? "Live vertical FOV  /  Vehicle" : "Live vertical FOV  /  Foot",
+            ui.text(22, footer + 8, driving ? "Live vertical FOV  /  Vehicle" : "Live vertical FOV",
                     0.34f, subtle);
-            ui.text(392, 261, live, 0.34f, mint, true);
+            ui.text(392, footer + 8, live, 0.34f, mint, true);
         }
     }
-    ui.rect(0, 300, 414, 43, {22, 32, 44, 250});
-    ui.text(22, 306, "Up / Down   Select", 0.30f, white);
-    ui.text(164, 306, "Left / Right   Adjust", 0.30f, white);
-    ui.text(392, 306, "Del   Reset", 0.30f, white, true);
+    ui.rect(0, footer + 47, 414, 43, {22, 32, 44, 250});
+    ui.text(22, footer + 53, "Up / Down   Select", 0.30f, white);
+    ui.text(164, footer + 53, "Left / Right   Adjust", 0.30f, white);
+    ui.text(392, footer + 53, "Del   Reset", 0.30f, white, true);
 }
