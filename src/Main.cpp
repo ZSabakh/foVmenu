@@ -8,6 +8,7 @@
 
 namespace {
 HMODULE plugin{};
+Edition edition{};
 Cameras cameras;
 
 std::wstring directory() {
@@ -92,8 +93,9 @@ void run() {
     Menu menu;
     FILE* log{};
     if (!_wfopen_s(&log, (dir + L"FovMenu.log").c_str(), L"w"))
-        std::fprintf(log, "FovMenu %s | Enhanced | %s to toggle\n", FOVMENU_VERSION, binding.name.c_str());
-    cameras.install(gameCode(), log);
+        std::fprintf(log, "FovMenu %s | %s | %s to toggle\n", FOVMENU_VERSION,
+                     edition == Edition::Legacy ? "Legacy" : "Enhanced", binding.name.c_str());
+    cameras.install(edition, gameCode(), log);
     if (log) std::fclose(log);
     for (int i = 0; i < ViewCount; ++i) {
         const auto view = static_cast<View>(i);
@@ -146,7 +148,10 @@ BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         wchar_t path[MAX_PATH]{};
         if (GetModuleFileNameW(nullptr, path, MAX_PATH) >= MAX_PATH) return FALSE;
         const auto* name = std::wcsrchr(path, L'\\');
-        if (!name || _wcsicmp(name + 1, L"GTA5_Enhanced.exe") != 0) return FALSE;
+        if (!name) return FALSE;
+        if (_wcsicmp(name + 1, L"GTA5_Enhanced.exe") == 0) edition = Edition::Enhanced;
+        else if (_wcsicmp(name + 1, L"GTA5.exe") == 0) edition = Edition::Legacy;
+        else return FALSE;
         plugin = module;
         scriptRegister(module, run);
     } else if (reason == DLL_PROCESS_DETACH && plugin && !reserved) {

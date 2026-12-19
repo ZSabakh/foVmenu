@@ -29,6 +29,21 @@ constexpr auto adsPattern =
 constexpr auto sightPattern =
     "F3 0F 10 86 ?? ?? ?? ?? 0F 2E 05 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 48 8B 8E ?? ?? ?? ?? "
     "F3 0F 10 91";
+
+constexpr auto legacyFootPattern =
+    "48 8B ?? ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B D6 48 8B CF F3 0F 10 ?? ?? ?? ?? ?? "
+    "F3 0F 5C ?? ?? F3 0F 59 C1 F3 0F 58 ?? ?? F3 0F 11";
+constexpr auto legacyVehiclePattern =
+    "F3 0F 10 ?? ?? ?? ?? ?? F3 0F 5E C8 F3 0F 11 ?? ?? ?? ?? ?? F3 0F 10 ?? ?? ?? ?? ?? "
+    "F3 0F 10 0D ?? ?? ?? ?? 0F 2F 05 ?? ?? ?? ?? 72";
+constexpr auto legacyHipPattern =
+    "E8 ?? ?? ?? ?? F3 44 0F 5C C6 F3 41 0F 59 C0 F3 0F 58 C6 F3 0F 11 ?? ?? ?? ?? ?? F3 0F 10";
+constexpr auto legacyAdsPattern =
+    "80 B8 ?? ?? ?? ?? 00 74 ?? F3 0F 10 80 ?? ?? ?? ?? F3 0F 5C 02 F3 0F 59 80 ?? ?? ?? ?? "
+    "F3 0F 58 02 EB";
+constexpr auto legacySightPattern =
+    "F3 0F 10 ?? ?? ?? ?? ?? 0F 2F 05 ?? ?? ?? ?? 72 ?? 8A ?? ?? ?? ?? ?? F3 0F 11 ?? ?? ?? ?? ?? A8 04";
+
 bool constantMatches(const Byte* instruction, int length, float expected) {
     const auto* value = Pattern::ResolveRip(instruction, length - 4, length);
     float actual{};
@@ -92,9 +107,12 @@ const Byte* sightStore(std::span<const Byte> code, const Byte* hipStore) {
         return nullptr;
     return store;
 }
-} // namespace
 
-void Cameras::install(std::span<const Byte> code, FILE* log) {
+struct CameraSites {
+    CameraSite foot, vehicle, hip, ads, sight, transition;
+};
+
+CameraSites enhancedSites(std::span<const Byte> code) {
     // Resolve all sites before changing code. Hip aim and walking read the same game slider.
     auto foot = Pattern::FindUnique(code, footPattern);
     auto vehicle = Pattern::FindUnique(code, vehiclePattern);
@@ -109,16 +127,88 @@ void Cameras::install(std::span<const Byte> code, FILE* log) {
     const auto* hipStore = hip ? *hip + 54 : nullptr;
     const auto* sightTarget = sightStore(code, hipStore);
 
-    auto apply = [log](CameraPatch& patch, const char* name, const Byte* site, int reg, bool beforeStore = false) {
-        const char* status = patch.install(site, reg, beforeStore);
+    return {{foot ? *foot + 65 : nullptr, 2}, {vehicle ? *vehicle + 20 : nullptr, 6},
+            {hipStore, 2, true}, {ads ? *ads + 9 : nullptr}, {sightTarget, 0, true}, {}};
+}
+
+bool movss(const Byte* p, Byte opcode) {
+    // Only 8-byte memory operands with disp32 and no SIB can be replayed here.
+    return p[0] == 0xf3 && p[1] == 0x0f && p[2] == opcode &&
+           (p[3] & 0xc0) == 0x80 && (p[3] & 7) != 4;
+}
+
+const Byte* transitionLoad(const Byte* load, const Byte* end) {
+    if (end - load < 0x60 + 8) return nullptr;
+    const Byte* reload = nullptr;
+    for (auto* p = load + 24; p < load + 0x60; ++p) {
+        if (movss(p, 0x10) && (p[3] & 7) == (load[3] & 7) && !std::memcmp(p + 4, load + 4, 4)) {
+            if (reload) return nullptr;
+            reload = p;
+            p += 7;
+        }
+        else if (reload && movss(p, 0x11) && p[3] == load[3]) return reload;
+    }
+    return nullptr;
+}
+
+CameraSites legacySites(std::span<const Byte> code) {
+    CameraSites sites{};
+    if (auto foot = Pattern::FindUnique(code, legacyFootPattern)) {
+        // The final addss uses the same metadata minimum as the preceding subss.
+        // Replay exactly this five-byte instruction after the stock interpolation.
+        const auto* load = *foot + 21;
+        if (movss(load, 0x10) && !(load[3] & 0x38) && load[11] == load[3] - 0x40 &&
+            !std::memcmp(load + 11, load + 20, 2))
+            sites.foot = {load + 17, 0, false, 5};
+    }
+    if (auto vehicle = Pattern::FindUnique(code, legacyVehiclePattern)) {
+        const auto* load = *vehicle + 20;
+        // Legacy reloads the same field for transitions. Require both paths.
+        if (movss(load, 0x10) && !(load[3] & 0x38) && constantMatches(load + 8, 8, 130.0f) &&
+            constantMatches(load + 16, 7, 1.0f)) {
+            if (auto* reload = transitionLoad(load, code.data() + code.size())) {
+                sites.vehicle = {load};
+                sites.transition = {reload, (reload[3] >> 3) & 7};
+            }
+        }
+    }
+    if (auto ads = Pattern::FindUnique(code, legacyAdsPattern))
+        sites.ads = {*ads + 9};
+    if (auto hip = Pattern::FindUnique(code, legacyHipPattern)) {
+        const auto* store = *hip + 19;
+        if (!movss(store, 0x11) || (store[3] & 0x38)) return sites;
+        sites.hip = {store, 0, true};
+        // Legacy writes the sight FOV inline to the hip aim target field.
+        if (auto sight = Pattern::FindUnique(code, legacySightPattern)) {
+            const auto* load = *sight;
+            const auto* target = load + 23;
+            if (movss(load, 0x10) && !(load[3] & 0x38) && constantMatches(load + 8, 7, 1.0f) &&
+                movss(target, 0x11) && target[3] == load[3] && !std::memcmp(target + 4, store + 4, 4))
+                sites.sight = {target, 0, true};
+        }
+    }
+    return sites;
+}
+} // namespace
+
+void Cameras::install(Edition edition, std::span<const Byte> code, FILE* log) {
+    const auto sites = edition == Edition::Legacy ? legacySites(code) : enhancedSites(code);
+    auto apply = [log](CameraPatch& patch, const char* name, CameraSite site) {
+        const char* status = patch.install(site);
         if (log) std::fprintf(log, "%s: %s\n", name, status);
     };
-    apply(primary[Foot], "On foot", foot ? *foot + 65 : nullptr, 2);
-    apply(primary[Vehicle], "Vehicle", vehicle ? *vehicle + 20 : nullptr, 6);
-    apply(primary[Hipfire], "Hipfire", hipStore, 2, true);
-    // Adjust the ADS target before the game's interpolation, or the final sight store.
-    apply(primary[ADS], "ADS", ads ? *ads + 9 : nullptr, 0);
-    apply(sight, "ADS through sight", sightTarget, 0, true);
+    apply(primary[Foot], "On foot", sites.foot);
+    apply(primary[Vehicle], "Vehicle", sites.vehicle);
+    if (edition == Edition::Legacy && primary[Vehicle].available()) {
+        apply(vehicleTransition, "Vehicle transition", sites.transition);
+        if (!vehicleTransition.available()) {
+            primary[Vehicle].restore();
+            if (log) std::fprintf(log, "Vehicle disabled after transition patch failure.\n");
+        }
+    }
+    apply(primary[Hipfire], "Hipfire", sites.hip);
+    apply(primary[ADS], "ADS", sites.ads);
+    apply(sight, "ADS through sight", sites.sight);
 }
 
 bool Cameras::available(View view) const {
@@ -127,19 +217,23 @@ bool Cameras::available(View view) const {
 
 void Cameras::setOffset(View view, int degrees) {
     primary[view].setOffset(degrees);
+    if (view == Vehicle) vehicleTransition.setOffset(degrees);
     if (view == ADS) sight.setOffset(degrees);
 }
 
 void Cameras::restore() {
     for (auto& patch : primary) patch.restore();
     sight.restore();
+    vehicleTransition.restore();
 }
 
-const char* CameraPatch::install(const Byte* instruction, int reg, bool beforeStore) {
+const char* CameraPatch::install(CameraSite spec) {
+    const auto [instruction, reg, beforeStore, size] = spec;
     if (available()) return "active";
     if (!instruction) return "signature missing, ambiguous or invalid";
     auto* target = const_cast<Byte*>(instruction);
-    const auto length = original.size();
+    if ((size != 5 && size != 8) || reg < 0 || reg > 7) return "invalid camera instruction";
+    length = size;
     std::memcpy(original.data(), target, length);
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
@@ -162,7 +256,7 @@ const char* CameraPatch::install(const Byte* instruction, int reg, bool beforeSt
     DWORD previous{};
     if (!VirtualProtect(stub, info.dwPageSize, PAGE_EXECUTE_READ, &previous) ||
         !FlushInstructionCache(GetCurrentProcess(), stub, length + 13) ||
-        !MemoryPatch::Replace(target, original, redirect)) {
+        !MemoryPatch::Replace(target, std::span(original).first(length), std::span(redirect).first(length))) {
         VirtualFree(data, 0, MEM_RELEASE);
         return "camera patch refused";
     }
@@ -178,7 +272,7 @@ void CameraPatch::setOffset(int degrees) {
 void CameraPatch::restore() {
     if (!site) return;
     setOffset(0);
-    MemoryPatch::Replace(site, redirect, original);
+    MemoryPatch::Replace(site, std::span(redirect).first(length), std::span(original).first(length));
     // An in-flight camera update may still be returning from the stub. Both pages
     // are self-contained and intentionally live until the game process exits.
     site = nullptr;
