@@ -8,7 +8,7 @@
 
 namespace {
 HMODULE plugin{};
-std::array<Camera, 2> cameras;
+Cameras cameras;
 
 std::wstring directory() {
     wchar_t path[MAX_PATH]{};
@@ -53,10 +53,12 @@ bool save(const std::wstring& path, const Menu& menu, const ToggleKey& toggle) {
     const auto temp = path + L".tmp";
     FILE* file{};
     if (_wfopen_s(&file, temp.c_str(), L"w")) return false;
-    const int written = std::fprintf(file, "[FOV]\nOnFoot=%d\nVehicle=%d\n\n[Keybindings]\nToggleMenu=%s\n",
-                                     menu.degrees[0], menu.degrees[1], toggle.name.c_str());
+    bool written = std::fprintf(file, "[FOV]\n") > 0;
+    for (int i = 0; i < ViewCount; ++i)
+        written &= std::fprintf(file, "%ls=%d\n", views[i].key, menu.degrees[i]) > 0;
+    written &= std::fprintf(file, "\n[Keybindings]\nToggleMenu=%s\n", toggle.name.c_str()) > 0;
     const bool closed = std::fclose(file) == 0;
-    if (written > 0 && closed && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+    if (written && closed && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
         return true;
     DeleteFileW(temp.c_str());
     return false;
@@ -88,21 +90,18 @@ void run() {
     const auto binding = loadToggleKey(path);
     const auto closeLabel = binding.name + "  Close";
     Menu menu;
-    menu.degrees = {loadOffset(path, L"OnFoot"), loadOffset(path, L"Vehicle")};
-    auto code = gameCode();
-    const auto* foot = cameras[0].install(View::Foot, code);
-    const auto* vehicle = cameras[1].install(View::Vehicle, code);
-    for (int i = 0; i < 2; ++i) {
-        menu.available[i] = cameras[i].available();
-        cameras[i].setOffset(menu.degrees[i]);
-    }
-    if (!menu.available[0]) menu.selectOther();
     FILE* log{};
-    if (!_wfopen_s(&log, (dir + L"FovMenu.log").c_str(), L"w")) {
-        std::fprintf(log, "FovMenu 0.1.0 | %s to toggle\nOn foot: %s\nVehicle: %s\n",
-                     binding.name.c_str(), foot, vehicle);
-        std::fclose(log);
+    if (!_wfopen_s(&log, (dir + L"FovMenu.log").c_str(), L"w"))
+        std::fprintf(log, "FovMenu %s | Enhanced | %s to toggle\n", FOVMENU_VERSION, binding.name.c_str());
+    cameras.install(gameCode(), log);
+    if (log) std::fclose(log);
+    for (int i = 0; i < ViewCount; ++i) {
+        const auto view = static_cast<View>(i);
+        menu.degrees[view] = loadOffset(path, views[view].key);
+        menu.available[view] = cameras.available(view);
+        cameras.setOffset(view, menu.degrees[view]);
     }
+    if (!menu.available[Foot]) menu.select(1);
 
     Key toggle{binding.code}, up{VK_UP}, down{VK_DOWN}, left{VK_LEFT}, right{VK_RIGHT}, reset{VK_DELETE};
     ULONGLONG saveAt{};
@@ -124,12 +123,12 @@ void run() {
             }
             const bool previous = up.pressed(now);
             const bool next = down.pressed(now);
-            if (previous != next) menu.selectOther();
+            if (previous != next) menu.select(next ? 1 : -1);
             const bool decrease = left.pressed(now, true);
             const bool increase = right.pressed(now, true);
             const int delta = reset.pressed(now) ? -menu.degrees[menu.selected] : int(increase) - int(decrease);
             if (menu.change(delta)) {
-                cameras[menu.selected].setOffset(menu.degrees[menu.selected]);
+                cameras.setOffset(menu.selected, menu.degrees[menu.selected]);
                 saveAt = now + 350;
             }
         }
@@ -152,7 +151,7 @@ BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         scriptRegister(module, run);
     } else if (reason == DLL_PROCESS_DETACH && plugin && !reserved) {
         scriptUnregister(module);
-        for (auto& camera : cameras) camera.restore();
+        cameras.restore();
     }
     return TRUE;
 }

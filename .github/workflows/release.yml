@@ -17,6 +17,8 @@ jobs:
 
       - name: Build FovMenu
         shell: pwsh
+        env:
+          FOVMENU_RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: ./build.ps1
 
       - name: Package release
